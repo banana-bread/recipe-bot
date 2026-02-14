@@ -1,131 +1,92 @@
-"""Notion schema fetching and caching service."""
-import json
+"""Notion API service for creating recipe pages."""
 import logging
-import re
-import subprocess
-from datetime import datetime
+from notion_client import AsyncClient
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_json(text: str) -> str:
-    """Extract JSON from Claude output that may contain markdown or text.
+class NotionService:
+    """Service for creating recipe pages in Notion via direct API."""
 
-    Args:
-        text: Raw Claude CLI output
+    def __init__(self, token: str, database_id: str):
+        self.client = AsyncClient(auth=token)
+        self.database_id = database_id
 
-    Returns:
-        Extracted JSON string
-
-    Raises:
-        ValueError: If no JSON found
-    """
-    # Try to find JSON in markdown code block
-    code_block = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.DOTALL)
-    if code_block:
-        return code_block.group(1)
-
-    # Try to find raw JSON object
-    json_match = re.search(r'(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})', text, re.DOTALL)
-    if json_match:
-        return json_match.group(1)
-
-    raise ValueError("No JSON object found in output")
-
-
-class NotionSchemaService:
-    """Service for fetching and caching Notion database schema."""
-
-    def __init__(self, datasource_id: str, cache_ttl: int):
-        """Initialize Notion schema service.
+    async def create_recipe_page(self, recipe: dict) -> str:
+        """Create a recipe page in Notion and return its URL.
 
         Args:
-            datasource_id: Notion database ID
-            cache_ttl: Cache TTL in seconds
-        """
-        self.datasource_id = datasource_id
-        self.cache_ttl = cache_ttl
-        self.cached_schema = None
-        self.cache_time = None
-
-    def get_schema(self) -> dict:
-        """Get schema with caching.
+            recipe: Dict with keys: name, emoji, servings, tags, cuisine,
+                    ingredients, instructions
 
         Returns:
-            Schema dictionary with properties
+            Notion page URL
         """
-        now = datetime.now()
-
-        # Check cache
-        if self.cached_schema and self.cache_time:
-            age = (now - self.cache_time).total_seconds()
-            if age < self.cache_ttl:
-                logger.debug(f"Using cached schema (age: {age:.0f}s)")
-                return self.cached_schema
-
-        # Fetch fresh
-        logger.info("Fetching fresh schema from Notion")
-        logger.debug("Starting schema fetch subprocess...")
-        try:
-            schema = self._fetch_schema()
-            logger.debug(f"Schema fetch completed: {len(schema.get('tags', []))} tags, {len(schema.get('cuisines', []))} cuisines")
-            self.cached_schema = schema
-            self.cache_time = now
-            return schema
-        except Exception as e:
-            logger.warning(f"Schema fetch failed: {e}, using fallback")
-            return self._fallback_schema()
-
-    def _fetch_schema(self) -> dict:
-        """Fetch fresh schema from Notion via Claude CLI.
-
-        Returns:
-            Schema dictionary
-        """
-        logger.debug("Executing Claude CLI for schema fetch (timeout=60s)")
-        prompt = f"""Use the mcp__claude_ai_Notion__notion-fetch tool to read the schema for data source: {self.datasource_id}
-
-Return ONLY a JSON object with this format:
-{{
-  "tags": ["Vegetarian", "Vegan", "Quick", ...],
-  "cuisines": ["Indian", "Thai", "Chinese", ...]
-}}"""
-
-        result = subprocess.run(
-            ['claude', '-p', '--allowed-tools', 'mcp__claude_ai_Notion__notion-fetch'],
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=60
-        )
-        logger.debug(f"Schema subprocess completed with returncode={result.returncode}")
-
-        if result.returncode != 0:
-            raise Exception(f"Claude failed: {result.stderr}")
-
-        # Add debug logging
-        logger.debug(f"Claude stdout length: {len(result.stdout)}")
-        if result.stdout:
-            logger.debug(f"First 200 chars: {result.stdout[:200]}")
-
-        # Extract and parse JSON from output
-        try:
-            json_str = _extract_json(result.stdout.strip())
-            return json.loads(json_str)
-        except (ValueError, json.JSONDecodeError) as e:
-            logger.error(f"Failed to parse JSON from output: {e}")
-            logger.debug(f"Raw output: {result.stdout[:500]}")
-            raise Exception(f"Invalid JSON in Claude output: {e}")
-
-    def _fallback_schema(self) -> dict:
-        """Return hardcoded fallback schema.
-
-        Returns:
-            Fallback schema dictionary
-        """
-        return {
-            'tags': ['Vegetarian', 'Vegan', 'Quick', 'Curry', 'Comfort Food',
-                     'Healthy', 'Chicken', 'Beef', 'Pork', 'Lamb', 'Fish',
-                     'Seafood', 'Tofu', 'Eggs'],
-            'cuisines': ['Indian', 'Thai', 'Chinese', 'Italian', 'Mexican', 'Other']
+        properties = {
+            'Name': {'title': [{'text': {'content': recipe['name']}}]},
+            'Servings': {'number': recipe['servings']},
         }
+
+        if recipe.get('tags'):
+            properties['Tags'] = {
+                'multi_select': [{'name': t} for t in recipe['tags']]
+            }
+
+        if recipe.get('cuisine'):
+            properties['Cuisine'] = {'select': {'name': recipe['cuisine']}}
+
+        children = self._build_blocks(
+            recipe['ingredients'], recipe['instructions']
+        )
+
+        page = await self.client.pages.create(
+            parent={'database_id': self.database_id},
+            icon={'type': 'emoji', 'emoji': recipe['emoji']},
+            properties=properties,
+            children=children,
+        )
+
+        url = page['url']
+        logger.info(f"Created Notion page: {url}")
+        return url
+
+    def _build_blocks(self, ingredients: list, instructions: list) -> list:
+        """Build Notion block children for recipe content."""
+        blocks = [
+            {
+                'object': 'block',
+                'type': 'heading_2',
+                'heading_2': {
+                    'rich_text': [{'type': 'text', 'text': {'content': 'Ingredients'}}]
+                },
+            },
+        ]
+
+        for item in ingredients:
+            blocks.append({
+                'object': 'block',
+                'type': 'to_do',
+                'to_do': {
+                    'rich_text': [{'type': 'text', 'text': {'content': item}}],
+                    'checked': False,
+                },
+            })
+
+        blocks.append({
+            'object': 'block',
+            'type': 'heading_2',
+            'heading_2': {
+                'rich_text': [{'type': 'text', 'text': {'content': 'Instructions'}}]
+            },
+        })
+
+        for step in instructions:
+            blocks.append({
+                'object': 'block',
+                'type': 'numbered_list_item',
+                'numbered_list_item': {
+                    'rich_text': [{'type': 'text', 'text': {'content': step}}],
+                },
+            })
+
+        return blocks

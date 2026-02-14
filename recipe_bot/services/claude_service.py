@@ -1,6 +1,8 @@
-"""Claude CLI execution service."""
+"""Claude CLI execution service (async)."""
+import asyncio
+import json
 import logging
-import subprocess
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -8,43 +10,59 @@ logger = logging.getLogger(__name__)
 class ClaudeService:
     """Service for executing Claude CLI commands in prompt mode."""
 
-    def __init__(self, timeout: int):
-        """Initialize Claude service.
-
-        Args:
-            timeout: Timeout in seconds for Claude CLI execution
-        """
+    def __init__(self, timeout: int, model: str):
         self.timeout = timeout
-        self.allowed_tools = [
-            'Read',
-            'mcp__claude_ai_Notion__notion-fetch',
-            'mcp__claude_ai_Notion__notion-create-pages'
-        ]
+        self.model = model
 
-    def run_prompt(self, prompt: str) -> subprocess.CompletedProcess:
-        """Execute Claude CLI with given prompt.
+    async def run_prompt(self, prompt: str) -> dict:
+        """Execute Claude CLI and return parsed JSON response.
 
         Args:
             prompt: Prompt text to send to Claude
 
         Returns:
-            Completed process result
-        """
-        logger.debug(f"Entered run_prompt with prompt length {len(prompt)}")
-        tools_arg = ' '.join(self.allowed_tools)
-        logger.debug(f"Starting Claude CLI subprocess (timeout={self.timeout}s)...")
+            Parsed JSON dict from Claude's response
 
-        result = subprocess.run(
-            ['claude', '-p', '--allowed-tools', tools_arg],
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=self.timeout
+        Raises:
+            RuntimeError: On non-zero exit or invalid JSON
+            asyncio.TimeoutError: On timeout
+        """
+        logger.debug(f"run_prompt: prompt length {len(prompt)}")
+
+        proc = await asyncio.create_subprocess_exec(
+            'claude', '-p', '--model', self.model, '--output-format', 'json',
+            '--dangerously-skip-permissions',
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
 
-        logger.info(f"Claude exit code: {result.returncode}")
-        logger.debug(f"STDOUT: {result.stdout[:500]}")
-        if result.stderr:
-            logger.debug(f"STDERR: {result.stderr[:500]}")
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(input=prompt.encode()),
+            timeout=self.timeout,
+        )
 
-        return result
+        stdout_text = stdout.decode()
+        stderr_text = stderr.decode()
+
+        logger.info(f"Claude exit code: {proc.returncode}")
+        logger.debug(f"STDOUT: {stdout_text[:500]}")
+        if stderr_text:
+            logger.debug(f"STDERR: {stderr_text[:500]}")
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"Claude CLI failed (exit {proc.returncode}): {stderr_text[:300]}")
+
+        return self._parse_response(stdout_text)
+
+    def _parse_response(self, raw: str) -> dict:
+        """Parse Claude JSON output, unwrapping the envelope and inner JSON."""
+        # Parse the outer envelope: {"result": "..."}
+        envelope = json.loads(raw)
+        content = envelope.get('result', raw)
+
+        # Strip markdown code fences if present
+        content = re.sub(r'^```(?:json)?\s*', '', content.strip())
+        content = re.sub(r'\s*```$', '', content.strip())
+
+        return json.loads(content)

@@ -6,18 +6,20 @@ from pathlib import Path
 TELEGRAM_BOT_TOKEN = os.getenv('RECIPE_BOT_TOKEN')
 
 # Notion
-NOTION_DATASOURCE_ID = 'f27453c0-0841-4b64-a6c8-314aaeb2270f'
+NOTION_TOKEN = os.getenv('NOTION_TOKEN')
+NOTION_DATABASE_ID = '17a76f7c39704ee8b974d60a0bbcd02f'
+NOTION_TAGS = ['Vegetarian', 'Vegan', 'Quick', 'Curry', 'Comfort Food',
+               'Healthy', 'Chicken', 'Beef', 'Pork', 'Lamb', 'Fish',
+               'Seafood', 'Tofu', 'Eggs']
+NOTION_CUISINES = ['Indian', 'Thai', 'Chinese', 'Italian', 'Mexican', 'Other']
 
 # Logging
 LOG_FILE = Path.home() / 'code/scripts/recipe-bot.log'
 LOG_LEVEL = 'DEBUG'
-
-# Caching
-SCHEMA_CACHE_TTL = 3600  # 1 hour in seconds
 
 # Bot behavior
 PHOTO_BATCH_DELAY = 5  # seconds
 CLAUDE_TIMEOUT = 180  # seconds
 
 # Claude CLI
-ALLOWED_TOOLS = ['mcp__claude_ai_Notion__notion-create-pages']
+CLAUDE_MODEL = 'claude-sonnet-4-5-20250929'

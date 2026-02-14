@@ -1,98 +1,64 @@
 """Dynamic prompt generation for recipe formatting."""
 import logging
 
+from ..config import NOTION_TAGS, NOTION_CUISINES
+
 logger = logging.getLogger(__name__)
+
+JSON_SUFFIX = '\n\nReturn ONLY valid JSON, no markdown, no explanation.'
 
 
 class PromptBuilder:
-    """Builds recipe formatting prompts with dynamic schema injection."""
+    """Builds focused prompts for parallel recipe processing."""
 
-    def __init__(self, notion_service):
-        """Initialize prompt builder.
+    def build_ingredients_prompt(self, file_refs: str) -> str:
+        return f"""Read the recipe from the file(s) below and extract the ingredients.
 
-        Args:
-            notion_service: NotionSchemaService instance
-        """
-        self.notion_service = notion_service
+**File(s):** {file_refs}
 
-    def build_recipe_prompt(self, file_refs: str) -> str:
-        """Build complete recipe formatting prompt.
+**Rules:**
+- Convert solids to grams, liquids to ml. Keep whole items as-is (e.g. "1 red bell pepper")
+- Keep the original serving size as-is (do NOT scale)
+- Each ingredient as a concise string: "200g chicken breast"
 
-        Args:
-            file_refs: File reference string for images/URLs
+Return JSON: {{"servings": <number>, "ingredients": ["200g chicken breast", "400ml coconut milk", ...]}}{JSON_SUFFIX}"""
 
-        Returns:
-            Complete prompt text
-        """
-        logger.debug("Building recipe prompt...")
-        logger.debug("Fetching Notion schema...")
-        schema = self.notion_service.get_schema()
-        logger.debug(f"Schema fetched: {len(schema.get('tags', []))} tags available")
-        tags_list = ', '.join(schema['tags'])
-        cuisines_list = ', '.join(schema['cuisines'])
+    def build_instructions_prompt(self, file_refs: str) -> str:
+        return f"""Read the recipe from the file(s) below and extract the instructions.
 
-        return f"""Read the recipe from the file(s) below and format it.
+**File(s):** {file_refs}
 
-**Formatting rules:**
+**Rules:**
+- Condense each step: "**Brief title:** Concise action with timing."
+- Keep the logical order
 
-Servings:
-- ALWAYS standardize to 4 servings
-- Scale all ingredient quantities to 4 servings
-- If servings not specified, estimate original serving size then scale to 4
+Return JSON: {{"instructions": ["**Sear chicken:** Cook 3 min per side until golden.", ...]}}{JSON_SUFFIX}"""
 
-Ingredients:
-- Convert to metric (grams for solids, ml for liquids)
-- Keep whole items as-is (e.g., "1 red bell pepper")
-- Use grams for: sugars, spices, flour, butter, nuts, cheese, tofu/paneer
-- Use ml for: oils, sauces, liquids
-- Format as todo list: `- [ ] 200g chicken breast`
+    def build_tags_prompt(self, file_refs: str) -> str:
+        tags_list = ', '.join(NOTION_TAGS)
+        return f"""Read the recipe from the file(s) below and select appropriate tags.
 
-Instructions:
-- Condense verbose steps into concise actions
-- Use format: "Action: Brief description, timing."
+**File(s):** {file_refs}
 
-Output format:
-## Ingredients
-- [ ] [metric measurement] ingredient
+**Available tags:** {tags_list}
 
-## Instructions
-1. **Brief title:** Concise action with timing.
+**Rules:**
+- Vegetarian=no meat/fish, Vegan=no animal products, Quick=under 30min
+- Curry=curry-based, Comfort Food=rich/hearty, Healthy=light/nutritious
+- Protein: Chicken, Beef, Pork, Lamb, Fish, Seafood, Tofu, Eggs
+- Only include tags that clearly apply. Empty list if none match.
 
-**File(s) to read:**
-{file_refs}
+Return JSON: {{"tags": ["Chicken", "Curry"]}}{JSON_SUFFIX}"""
 
-**After formatting, upload to Notion:**
-1. Use mcp__claude_ai_Notion__notion-create-pages tool
-2. Data source: {self.notion_service.datasource_id}
-3. Set these properties in the tool call:
+    def build_metadata_prompt(self, file_refs: str) -> str:
+        cuisines_list = ', '.join(NOTION_CUISINES)
+        return f"""Read the recipe from the file(s) below and extract metadata.
 
-EXAMPLE tool call structure:
-{{
-  "icon": {{"type": "emoji", "emoji": "🍛"}},
-  "properties": {{
-    "Name": {{"title": [{{"text": {{"content": "Butter Chicken"}}}}]}},
-    "Servings": {{"number": 4}},
-    "Tags": {{"multi_select": [{{"name": "Chicken"}}, {{"name": "Curry"}}]}},
-    "Cuisine": {{"select": {{"name": "Indian"}}}}
-  }},
-  "content": "<formatted recipe markdown>"
-}}
+**File(s):** {file_refs}
 
-Property instructions:
-- icon: MUST be separate from Name. Structure: {{"type": "emoji", "emoji": "🍛"}}
-- Name: Plain text only (NO emoji). Example: "Butter Chicken" NOT "🍛 Butter Chicken"
-- Servings: Always 4
-- Tags: Multi-select array. Available tags: {tags_list}
-  Tag selection rules:
-  * "Vegetarian": no meat/fish
-  * "Vegan": no animal products
-  * "Quick": under 30 minutes
-  * "Curry": curry-based dish
-  * "Comfort Food": rich, hearty, indulgent
-  * "Healthy": light, nutritious, low-fat
-  * Protein tags: "Chicken", "Beef", "Pork", "Lamb", "Fish", "Seafood", "Tofu", "Eggs"
-  * SKIP Tags property entirely if no matches (don't guess)
-- Cuisine: Single select. Options: {cuisines_list}
-4. Content: formatted recipe in Notion Markdown
+**Rules:**
+- name: Plain text recipe name, NO emoji
+- emoji: Single emoji that represents the dish
+- cuisine: One of [{cuisines_list}]
 
-Return the Notion page URL at the end."""
+Return JSON: {{"name": "Butter Chicken", "emoji": "🍛", "cuisine": "Indian"}}{JSON_SUFFIX}"""
